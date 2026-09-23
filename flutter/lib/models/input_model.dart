@@ -736,14 +736,20 @@ class InputModel {
   }
 
   KeyEventResult handleRawKeyEvent(RawKeyEvent e) {
-    // Soft-keyboard backspace never edits the mobile page's hidden TextFormField
-    // -- it arrives here and goes straight to the host. Measured: 330 traced
-    // events, the local text got shorter exactly once, and that once was a
-    // padding refill. So the mobile shadow strip keeps a character the remote
-    // has already deleted, and the next CORRECTION is computed against text the
-    // remote no longer has. Tell the page to rebuild.
+    // Soft-keyboard backspace does not edit the mobile page's hidden
+    // TextFormField -- it arrives here and goes straight to the host. Measured:
+    // 330 traced events, the local text got shorter exactly once, and that once
+    // was a padding refill.
+    //
+    // While the soft keyboard is up, hand editing keys back to the IME so the
+    // field itself changes and the page can replay an ordinary delete, keeping
+    // the word in the buffer for Gboard to work on. Otherwise fall back to the
+    // old behaviour and just tell the page its shadow is stale.
     if (e is KeyDownEvent || e is RawKeyDownEvent) {
       final k = e.logicalKey;
+      if (androidSoftKeyboardActive && _isSoftKeyboardEditingKey(k)) {
+        return KeyEventResult.ignored;
+      }
       if (k == LogicalKeyboardKey.backspace ||
           k == LogicalKeyboardKey.delete ||
           k == LogicalKeyboardKey.enter ||
@@ -836,14 +842,20 @@ class InputModel {
   }
 
   KeyEventResult handleKeyEvent(KeyEvent e) {
-    // Soft-keyboard backspace never edits the mobile page's hidden TextFormField
-    // -- it arrives here and goes straight to the host. Measured: 330 traced
-    // events, the local text got shorter exactly once, and that once was a
-    // padding refill. So the mobile shadow strip keeps a character the remote
-    // has already deleted, and the next CORRECTION is computed against text the
-    // remote no longer has. Tell the page to rebuild.
+    // Soft-keyboard backspace does not edit the mobile page's hidden
+    // TextFormField -- it arrives here and goes straight to the host. Measured:
+    // 330 traced events, the local text got shorter exactly once, and that once
+    // was a padding refill.
+    //
+    // While the soft keyboard is up, hand editing keys back to the IME so the
+    // field itself changes and the page can replay an ordinary delete, keeping
+    // the word in the buffer for Gboard to work on. Otherwise fall back to the
+    // old behaviour and just tell the page its shadow is stale.
     if (e is KeyDownEvent || e is RawKeyDownEvent) {
       final k = e.logicalKey;
+      if (androidSoftKeyboardActive && _isSoftKeyboardEditingKey(k)) {
+        return KeyEventResult.ignored;
+      }
       if (k == LogicalKeyboardKey.backspace ||
           k == LogicalKeyboardKey.delete ||
           k == LogicalKeyboardKey.enter ||
@@ -1128,6 +1140,23 @@ class InputModel {
   /// later diff would then delete text at the new position. See
   /// `_handleNonIOSSoftKeyboardInput` in mobile/pages/remote_page.dart.
   VoidCallback? onRemoteCaretMayHaveMoved;
+
+  /// True while the Android soft keyboard is up and driving the mobile page's
+  /// hidden TextFormField.
+  ///
+  /// EXPERIMENT (v80): while it is up, do not consume soft-keyboard editing
+  /// keys here. Backspace currently never edits that field -- it is taken as a
+  /// key event and sent straight to the host -- so the field cannot hold the
+  /// word being edited, Gboard has no context, and backspacing into a word can
+  /// never offer suggestions. Letting the IME edit the field instead should
+  /// produce an ordinary one-character delete that the page replays.
+  ///
+  /// The risk is that nothing else picks the key up and backspace stops working
+  /// entirely. The trace answers it: a `d1,i""` edit means the field took it.
+  bool androidSoftKeyboardActive = false;
+
+  bool _isSoftKeyboardEditingKey(LogicalKeyboardKey k) =>
+      k == LogicalKeyboardKey.backspace || k == LogicalKeyboardKey.delete;
 
   Future<void> tapDown(MouseButtons button) async {
     onRemoteCaretMayHaveMoved?.call();

@@ -517,6 +517,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // the next keystroke diffs against a buffer describing the OLD caret position
   // and deletes text wherever the user just clicked.
   void onSoftKeyboardChanged(bool visible) {
+    inputModel.androidSoftKeyboardActive = visible && !isIOS;
     if (!visible) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       // [pi.version.isNotEmpty] -> check ready or not, avoid login without soft-keyboard
@@ -1062,7 +1063,9 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               child: !_showEdit
                   ? Container()
                   : TextFormField(
-                      textInputAction: TextInputAction.newline,
+                      // `newline` is only meaningful on a multiline field;
+                      // with single-line it would relabel the Enter key.
+                      textInputAction: TextInputAction.none,
                       // Maps to TYPE_TEXT_FLAG_AUTO_CORRECT on Android. Safe to
                       // enable now that `_replay` can express a
                       // mid-string replacement anchored on the caret; before,
@@ -1075,10 +1078,31 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       // enableSuggestions: false,
                       autofocus: true,
                       focusNode: _mobileFocusNode,
-                      maxLines: null,
+                      // EXPERIMENT (v81): single-line text instead of multiline.
+                      //
+                      // Gboard has never once opened a composing region in this
+                      // field -- comp=-1:-1 across every event of every trace,
+                      // hundreds of them. No composing region means no
+                      // suggestion strip and no alternatives for a word, which
+                      // is the last thing still missing.
+                      //
+                      // v80 ruled out the obvious explanation: the word IS in
+                      // the buffer now, with the caret inside it, and Gboard
+                      // still will not compose. So it is the field's own
+                      // configuration, and TYPE_TEXT_FLAG_MULTI_LINE is the
+                      // candidate -- upstream sets multiline as a "trick way to
+                      // make backspace work always", not because the field is
+                      // genuinely multiline.
+                      //
+                      // That trick is also no longer load-bearing: since v80 the
+                      // IME edits the field for backspace and it replays as an
+                      // ordinary delete.
+                      //
+                      // Read-out: a non-empty comp= in the trace means this was
+                      // it. Watch that backspace (d1,i"") still appears too.
+                      maxLines: 1,
                       controller: _textController,
-                      // trick way to make backspace work always
-                      keyboardType: TextInputType.multiline,
+                      keyboardType: TextInputType.text,
                       // `onChanged` may be called depending on the input method if this widget is wrapped in
                       // `Focus(onKeyEvent: ..., child: ...)`
                       // For `Backspace` button in the soft keyboard:
