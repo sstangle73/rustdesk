@@ -162,117 +162,121 @@ class _SoftKeyboardTrace {
   }
 }
 
-// What to do about one local change. `null` from [_replay] means "cannot
-// express this - rebuild the buffer and send nothing".
+/// What to do about one local change. `null` means "cannot express this —
+/// rebuild the buffer and send nothing".
+///
+/// On the wire, in this order: [backspaces] VK_BACK, [deletes] VK_DELETE,
+/// [insert], then [arrows] VK_LEFT (-) / VK_RIGHT (+).
 class _Ops {
-  final int arrowsBefore;
-  final int backspaces;
+  final int backspaces; // characters removed LEFT of the remote caret
+  final int deletes; // real characters removed RIGHT of it
   final String insert;
-  final int arrowsAfter;
-  _Ops(this.arrowsBefore, this.backspaces, this.insert, this.arrowsAfter);
+  final int arrows; // from the end of the insert to the new caret
+  final int padRight; // synthetic padding at the end of the strip afterwards
+  _Ops(this.backspaces, this.deletes, this.insert, this.arrows, this.padRight);
 }
 
-// Grapheme clusters between two UTF-16 offsets in [text].
-//
-// The IME reports carets in CODE UNITS; the remote moves and deletes by
-// CHARACTER. Mixing the two silently works for ASCII and breaks on the first
-// emoji, so every number crossing that boundary goes through here.
+/// Grapheme clusters between two UTF-16 offsets in [text].
+///
+/// The IME reports carets in CODE UNITS; the remote moves and deletes by
+/// CHARACTER. Mixing the two silently works for ASCII and breaks on the first
+/// emoji, so every number crossing that boundary goes through here.
 int _graphemesBetween(String text, int a, int b) {
   final lo = a < b ? a : b;
   final hi = a < b ? b : a;
   return text.substring(lo, hi).characters.length;
 }
 
-// The algorithm. Pure, and deliberately kept that way: it is developed and
-// tested in home-network-docs/rustdesk/keyboard-difftest/ and copied here
-// verbatim. Change it there first.
-//
-// The caret is the ANCHOR, and it has to be. The padding is a uniform run of
-// identical characters, so a free longest-common-prefix/suffix diff cannot
-// locate an edit inside it - every position matches equally well. Asked where a
-// backspace happened it answered "512 characters that way", a perfectly valid
-// diff and completely wrong. The IME tells us where the caret is; use it.
-_Ops? _replay(String oldText, int oldCaret, String newText, int newCaret) {
+/// The algorithm. Pure, and deliberately kept that way: it is developed and
+/// tested in home-network-docs/rustdesk/keyboard-difftest/ and copied here
+/// verbatim. Change it there first.
+///
+/// The strip is   [left] | [real] [padRight characters of synthetic padding]
+///
+///  - left: everything before the caret stands for remote text. The part this
+///    session typed is a copy of it; the padding before that stands in for
+///    whatever the remote already had.
+///  - real: text the remote has AFTER its caret, because the caret was moved
+///    left over it (the space-bar scrub). Usually empty.
+///  - synthetic padding: stands for nothing. The remote never had it.
+///
+/// Until build 86 everything right of the caret was assumed to be padding, and
+/// was reset to padding after every change. A scrub into a word therefore
+/// erased the rest of the word from the strip but not from the remote, and the
+/// suggestion the keyboard then offered for the word replaced only the half the
+/// strip still had: "came" + tap "camera" arrived as "camera e".
+///
+/// ⚠ Both ends of the diff are ANCHORED. The padding is periodic, so a free
+/// longest-common-prefix/suffix diff cannot place an edit inside it: asked
+/// where a backspace happened, one answered "512 characters that way", a valid
+/// diff and completely wrong. The common prefix stops at the nearer caret and
+/// the common suffix stops where the text after either caret begins, so the
+/// edit always spans both carets, which is where an IME edits.
+_Ops? _replay(
+    String oldText, int oldCaret, String newText, int newCaret, int padRight) {
+  if (oldCaret < 0 || newCaret < 0) return null;
+  if (oldCaret > oldText.length || newCaret > newText.length) return null;
+  if (padRight > oldText.length - oldCaret) padRight = oldText.length - oldCaret;
+
   if (oldText == newText) {
-    // Pure caret move - the space-bar scrub. Never reaches `onChanged`, which
-    // is why everything is driven from the controller listener instead.
+    // Pure caret move: the space-bar scrub. Never reaches onChanged, which is
+    // why it has to be driven from the controller listener.
     if (newCaret == oldCaret) return null;
     // Arrow keys move the remote by one CHARACTER, not one code unit.
     final steps = _graphemesBetween(oldText, oldCaret, newCaret);
     final d = newCaret > oldCaret ? steps : -steps;
-    if (d == 0) return null;
-    if (d.abs() > kMaxCaretMove) return null;
-    return _Ops(0, 0, '', d);
+    if (d == 0 || d.abs() > kMaxCaretMove) return null;
+    // Moving right into the padding: what the caret passed over now stands
+    // for remote text, like everything else left of the caret.
+    final room = newText.length - newCaret;
+    return _Ops(0, 0, '', d, padRight < room ? padRight : room);
   }
 
-  // An IME edit ends AT the caret, so the text after it is untouched and the
-  // same length on both sides. If that does not hold, the IME did something
-  // other than edit-at-the-caret and there is nothing safe to replay.
-  if (oldCaret < 0 || newCaret < 0) return null;
-  if (oldCaret > oldText.length || newCaret > newText.length) return null;
-
-  // The text after the caret should be untouched - but Gboard absorbs a space
-  // that already follows the caret rather than create a double space when it
-  // corrects a word, and that eats our right padding. Measured on a real trace:
-  // four of five bail-outs were this, rightOld=512 rightNew=511, and every one
-  // silently DISCARDED a correction the user had just accepted.
-  //
-  // Tolerate a small shrink and do not replay it. Those characters are padding:
-  // the remote never received them, and forward-deleting there would destroy
-  // the user's real text. The padding is repaired afterwards instead.
-  // What sits right of the caret must be PADDING AND NOTHING ELSE.
-  //
-  // This used to be a plain length tolerance that ignored any small right-hand
-  // shrink as "Gboard ate a pad space". That is only true when what vanished
-  // WAS padding. From a trace:
-  //
-  //   n=37  "...super complicated |ard 1 1 1"   d11 i" complicated ard" a-3
-  //   n=38  "...super complicated |1 1 1"       d0  i"u"
-  //
-  // Gboard corrected the word but left "ard" right of the caret; that was sent
-  // and the caret walked back. Then Gboard deleted the "ard" -- and the length
-  // check called it padding and ignored it. The remote kept three characters the
-  // local field had dropped, and every edit after that diverged.
-  //
-  // Padding may only ever shrink from its FRONT (double-space avoidance), so a
-  // legal right side is a suffix of _padRight. Anything else -- real text left
-  // there, or real text taken from there -- is not replayable by this model.
-  // Bail and rebuild rather than guess.
-  //
-  // Cost: a correction that leaves text right of the caret is dropped instead of
-  // replayed. Losing a correction is recoverable; corrupting the document is not.
-  if (!_padRight.endsWith(oldText.substring(oldCaret))) return null;
-  if (!_padRight.endsWith(newText.substring(newCaret))) return null;
-  const trailing = '';
-
-  final o = oldText.substring(0, oldCaret).characters.toList();
-  final n = newText.substring(0, newCaret).characters.toList();
+  final o = oldText.characters.toList();
+  final n = newText.characters.toList();
+  final oc = oldText.substring(0, oldCaret).characters.length;
+  final nc = newText.substring(0, newCaret).characters.length;
+  // The padding is ASCII, so its length in characters is its length in code
+  // units. Where the remote's text ends, in characters.
+  final oldEnd = o.length - padRight;
 
   var p = 0;
-  final maxP = o.length < n.length ? o.length : n.length;
+  final maxP = oc < nc ? oc : nc;
   while (p < maxP && o[p] == n[p]) {
     p++;
   }
+  var s = 0;
+  final rightOld = o.length - oc;
+  final rightNew = n.length - nc;
+  final maxS = rightOld < rightNew ? rightOld : rightNew;
+  while (s < maxS && o[o.length - 1 - s] == n[n.length - 1 - s]) {
+    s++;
+  }
 
-  final deleted = o.length - p;
-  final inserted = n.sublist(p).join() + trailing;
-  if (deleted > kMaxResync) return null;
+  // Removed: o[p, delEnd), which spans the old caret. Inserted: n[p, insEnd),
+  // which spans the new one.
+  final delEnd = o.length - s;
+  final insEnd = n.length - s;
+  final backspaces = oc - p;
+  // Right of the caret, real text is deleted on the remote too. Padding is
+  // not: Gboard swallows a space after the caret rather than make a double
+  // space when it corrects a word, and when that space is ours the remote
+  // never had it. Forward-deleting there would eat the user's text.
+  final realEnd = delEnd < oldEnd ? delEnd : oldEnd;
+  final deletes = realEnd - oc;
+  final padEaten = delEnd > oldEnd ? delEnd - oldEnd : 0;
+  if (padEaten > kMaxPadAbsorb) return null;
+  if (backspaces + deletes > kMaxResync) return null;
 
-  // Structurally ZERO: `o` is the text before the caret and `deleted` is
-  // `o.length - p`, so the deleted region always ends exactly at the caret and
-  // the remote caret is already there.
-  //
-  // This used to be `(p + deleted) - oldCaret`, which read like a harmless
-  // sanity check and was in fact a UNIT MISMATCH: the left side counts
-  // graphemes, `oldCaret` counts code units. Identical for ASCII; permanently
-  // off by one after the first emoji, emitting a stray VK_LEFT before every
-  // later edit and walking the remote caret backwards a character per word.
-  const before = 0;
-  // Anything sent PAST the caret has to be walked back over afterwards.
-  final after = -trailing.characters.length;
-  if (before.abs() > kMaxCaretMove || after.abs() > kMaxCaretMove) return null;
+  // The insert can run past the new caret: Gboard turned "loving." into
+  // "loging " with the caret BEFORE the space. Walk back over it.
+  final arrows = nc - insEnd;
+  if (arrows.abs() > kMaxCaretMove) return null;
 
-  return _Ops(before, deleted, inserted, after);
+  var pad = padRight - padEaten;
+  final room = newText.length - newCaret;
+  if (pad > room) pad = room;
+  return _Ops(backspaces, deletes, n.sublist(p, insEnd).join(), arrows, pad);
 }
 
 // Workaround for Android (default input method, Microsoft SwiftKey keyboard) when using physical keyboard.
@@ -326,6 +330,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   // Local caret offset last replayed to the remote, as an absolute offset into
   // the scratch strip. The remote caret is kept level with this by deltas.
   int _lastCaret = kPadLeft;
+  // Synthetic padding at the END of the strip, which the remote never had.
+  // Anything between the caret and it is real text the remote has after its
+  // caret, put there by scrubbing left over it. See [_replay].
+  int _padRightLen = kPadRight;
   bool _suppressLocalSync = false;
 
   // ⚠ Outbound input MUST be serialised.
@@ -398,6 +406,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     inputModel.keyboardInputAllowed = true;
     inputModel.onRemoteCaretMayHaveMoved = _onRemoteCaretMayHaveMoved;
     _textController.addListener(_onLocalChanged);
+    _mobileFocusNode.onKeyEvent = _onSoftKeyboardFieldKey;
 
     // Wayland sessions may use clipboard-based text input on the controlled side.
     // Require explicit user confirmation before allowing soft-keyboard and
@@ -636,16 +645,19 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     final caret = sel.baseOffset;
     if (text == _value && caret == _lastCaret) return;
 
-    final ops = _replay(_value, _lastCaret, text, caret);
+    final ops = _replay(_value, _lastCaret, text, caret, _padRightLen);
     if (kTraceSoftKeyboard) {
+      // b: VK_BACK, f: VK_DELETE (forward), i: inserted, a: arrows after,
+      // pad: synthetic padding left at the end of the strip.
       final d = ops == null
           ? 'BAIL'
-          : 'ops=b${ops.arrowsBefore},d${ops.backspaces},'
-              'i"${_SoftKeyboardTrace._escape(ops.insert)}",a${ops.arrowsAfter}';
+          : 'ops=b${ops.backspaces},f${ops.deletes},'
+              'i"${_SoftKeyboardTrace._escape(ops.insert)}",a${ops.arrows} '
+              'pad=${ops.padRight}';
       // `prev` is the caret we measured deltas FROM, which is what a fixture
       // needs; the text itself is in the previous line's window.
-      _SoftKeyboardTrace.log(
-          'CHANGE', text, caret, v.composing, 'prev=$_lastCaret $d');
+      _SoftKeyboardTrace.log('CHANGE', text, caret, v.composing,
+          'prev=$_lastCaret $d${_modsTag()}');
     }
     _value = text;
     _lastCaret = caret;
@@ -654,6 +666,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       _refillPad();
       return;
     }
+    // Before applying: an auto-paired insert refills, and that has to win.
+    _padRightLen = ops.padRight;
     _applyOps(ops);
     _repairRightPad();
 
@@ -672,9 +686,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   }
 
   void _applyOps(_Ops ops) {
-    _sendArrows(ops.arrowsBefore);
     for (var i = 0; i < ops.backspaces; i++) {
       _enqueueInput(() => inputModel.inputKey('VK_BACK'));
+    }
+    for (var i = 0; i < ops.deletes; i++) {
+      _enqueueInput(() => inputModel.inputKey('VK_DELETE'));
     }
     final insert = ops.insert;
     if (insert.isNotEmpty) {
@@ -691,22 +707,109 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         _enqueueInput(() => inputChar(insert));
       }
     }
-    _sendArrows(ops.arrowsAfter);
+    _sendArrows(ops.arrows);
   }
 
-  /// Put back any right padding the IME swallowed, without disturbing the text
-  /// to the left of the caret - which is what the keyboard needs in order to
-  /// offer suggestions for a word being edited. Only fires when the right side
-  /// has actually deviated, so this is a correction-time cost, not a
-  /// per-keystroke one.
+  // ⚠ Backspace can arrive as a KEY EVENT, not as a text edit.
+  //
+  // The emulator's Gboard sends every backspace as KEYCODE_DEL, even mid-word
+  // with text before the caret; a phone trace from 2026-09-05 had them as text
+  // edits, so it varies by keyboard build. Left to bubble, the key reached
+  // RawKeyFocusScope, went to the host as a bare VK_BACK, and the strip had to
+  // be thrown away because it still held the deleted character. With the strip
+  // gone the keyboard could no longer see the word being backspaced into, and
+  // offered nothing for it: "no suggestions once I backspace into the word".
+  //
+  // Apply it to the strip instead, as a text field does for a hardware key. The
+  // listener replays it as VK_BACK like any other edit, and the word stays in
+  // front of the caret for the keyboard to work with.
+  KeyEventResult _onSoftKeyboardFieldKey(FocusNode node, KeyEvent e) {
+    if (kTraceSoftKeyboard) _traceKey(e);
+    if (isIOS || !inputModel.keyboardInputAllowed) {
+      return KeyEventResult.ignored;
+    }
+    if (e.logicalKey != LogicalKeyboardKey.backspace) {
+      return KeyEventResult.ignored;
+    }
+    if (e is KeyDownEvent || e is KeyRepeatEvent) _deleteBeforeCaret();
+    // The up event too: unhandled, it would reach the host as a stray key-up.
+    return KeyEventResult.handled;
+  }
+
+  void _deleteBeforeCaret() {
+    final v = _textController.value;
+    final sel = v.selection;
+    if (!sel.isValid) return;
+    var start = sel.start;
+    final end = sel.end;
+    if (start == end) {
+      if (start <= 0) return;
+      // One CHARACTER, not one code unit: an emoji is two.
+      start = v.text.substring(0, end).characters.skipLast(1).string.length;
+    }
+    _textController.value = TextEditingValue(
+      text: v.text.replaceRange(start, end, ''),
+      selection: TextSelection.collapsed(offset: start),
+    );
+  }
+
+  // Every key event the IME sends, as Flutter delivers it. The trace already
+  // has the text edits; this is the other channel. Needed for "typing a !
+  // gets Shift stuck", which the emulator's Gboard never reproduces: a
+  // synthesized Shift down with no matching up would show here, and `mods=`
+  // on a CHANGE line shows a modifier riding along on typed text.
+  void _traceKey(KeyEvent e) {
+    final kind = e is KeyDownEvent
+        ? 'down'
+        : e is KeyUpEvent
+            ? 'up'
+            : 'repeat';
+    final ch = e.character == null
+        ? ''
+        : ' ch="${_SoftKeyboardTrace._escape(e.character!)}"';
+    final v = _textController.value;
+    _SoftKeyboardTrace.log(
+        'KEY',
+        v.text,
+        v.selection.baseOffset,
+        v.composing,
+        '$kind logical=0x${e.logicalKey.keyId.toRadixString(16)} '
+        'physical=0x${e.physicalKey.usbHidUsage.toRadixString(16)}$ch'
+        '${e.synthesized ? ' synth' : ''} '
+        'hwShift=${HardwareKeyboard.instance.isShiftPressed ? 1 : 0}'
+        '${_modsTag()}');
+  }
+
+  // The modifiers InputModel will attach to the next key it sends, whether a
+  // key event or the toolbar's sticky Ctrl/Alt/Shift/Win buttons set them.
+  String _modsTag() {
+    final m = [
+      if (inputModel.shift) 'S',
+      if (inputModel.ctrl) 'C',
+      if (inputModel.alt) 'A',
+      if (inputModel.command) 'W',
+    ].join();
+    return m.isEmpty ? '' : ' mods=$m';
+  }
+
+  /// Put back padding the IME swallowed or the caret moved into, at the END of
+  /// the strip. The text either side of the caret is left alone: the keyboard
+  /// needs the word around the caret to offer suggestions for it, and real
+  /// text right of the caret (after a scrub left) has to stay in step with the
+  /// remote. Only fires when the padding is short, so this is a
+  /// correction-time cost, not a per-keystroke one.
+  ///
+  /// Until build 86 this reset everything right of the caret to padding,
+  /// which erased the rest of a word the caret had been scrubbed into.
   void _repairRightPad() {
     final text = _textController.text;
     final caret = _lastCaret;
-    if (caret < 0 || caret > text.length) return;
-    if (text.substring(caret) == _padRight) return;
-    final repaired = text.substring(0, caret) + _padRight;
+    if (_padRightLen >= kPadRight) return;
+    if (_padRightLen < 0 || _padRightLen > text.length - caret) return;
+    final repaired = text.substring(0, text.length - _padRightLen) + _padRight;
     _suppressLocalSync = true;
     _value = repaired;
+    _padRightLen = kPadRight;
     _textController.value = TextEditingValue(
       text: repaired,
       selection: TextSelection.collapsed(offset: caret),
@@ -729,6 +832,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       selection: const TextSelection.collapsed(offset: kPadLeft),
     );
     _lastCaret = kPadLeft;
+    _padRightLen = kPadRight;
     _suppressLocalSync = false;
   }
 
@@ -928,6 +1032,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       // which stops propagation before any ancestor runs. Tried in v78; measured
       // 1 REFILL in 104 events, and that one was the session start. The hook
       // lives in InputModel's key handlers instead.
+      // Soft-keyboard backspace no longer gets that far: the hidden field's own
+      // focus node takes it first (`_onSoftKeyboardFieldKey`).
       child: gFFI.ffiModel.pi.isSet.isTrue
           ? RawKeyFocusScope(
               focusNode: _physicalFocusNode,

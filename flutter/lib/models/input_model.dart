@@ -736,12 +736,12 @@ class InputModel {
   }
 
   KeyEventResult handleRawKeyEvent(RawKeyEvent e) {
-    // Soft-keyboard backspace never edits the mobile page's hidden TextFormField
-    // -- it arrives here and goes straight to the host. Measured: 330 traced
-    // events, the local text got shorter exactly once, and that once was a
-    // padding refill. So the mobile shadow strip keeps a character the remote
-    // has already deleted, and the next CORRECTION is computed against text the
-    // remote no longer has. Tell the page to rebuild.
+    // A key that edits the remote outside the mobile page's shadow strip: it
+    // keeps a character the remote has already deleted (or misses a line break),
+    // and the next CORRECTION is computed against text the remote no longer
+    // has. Tell the page to rebuild. Soft-keyboard backspace is applied to the
+    // strip before it gets here (`_onSoftKeyboardFieldKey` in remote_page.dart);
+    // this still covers a physical keyboard, Enter, and Delete.
     if (e is KeyDownEvent || e is RawKeyDownEvent) {
       final k = e.logicalKey;
       if (k == LogicalKeyboardKey.backspace ||
@@ -836,12 +836,12 @@ class InputModel {
   }
 
   KeyEventResult handleKeyEvent(KeyEvent e) {
-    // Soft-keyboard backspace never edits the mobile page's hidden TextFormField
-    // -- it arrives here and goes straight to the host. Measured: 330 traced
-    // events, the local text got shorter exactly once, and that once was a
-    // padding refill. So the mobile shadow strip keeps a character the remote
-    // has already deleted, and the next CORRECTION is computed against text the
-    // remote no longer has. Tell the page to rebuild.
+    // A key that edits the remote outside the mobile page's shadow strip: it
+    // keeps a character the remote has already deleted (or misses a line break),
+    // and the next CORRECTION is computed against text the remote no longer
+    // has. Tell the page to rebuild. Soft-keyboard backspace is applied to the
+    // strip before it gets here (`_onSoftKeyboardFieldKey` in remote_page.dart);
+    // this still covers a physical keyboard, Enter, and Delete.
     if (e is KeyDownEvent || e is RawKeyDownEvent) {
       final k = e.logicalKey;
       if (k == LogicalKeyboardKey.backspace ||
