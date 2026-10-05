@@ -1435,6 +1435,16 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
 
   InputModel get inputModel => gFFI.inputModel;
 
+  // A toolbar key acts on the remote directly (an arrow, Home, Del, Ctrl+V),
+  // so the soft keyboard's strip no longer matches what is around the remote
+  // caret. Reset it, as a tap on the screen does.
+  Widget wrapKey(String text, void Function() onPressed, {IconData? icon}) {
+    return wrap(text, () {
+      inputModel.onRemoteCaretMayHaveMoved?.call();
+      onPressed();
+    }, icon: icon);
+  }
+
   Widget wrap(String text, void Function() onPressed,
       {bool? active, IconData? icon}) {
     return TextButton(
@@ -1538,78 +1548,78 @@ class _KeyHelpToolsState extends State<KeyHelpTools> {
     ];
     for (var i = 1; i <= 12; ++i) {
       final name = 'F$i';
-      fn.add(wrap(name, () {
+      fn.add(wrapKey(name, () {
         inputModel.inputKey('VK_$name');
       }));
     }
     final more = <Widget>[
       SizedBox(width: 9999),
-      wrap('Esc', () {
+      wrapKey('Esc', () {
         inputModel.inputKey('VK_ESCAPE');
       }),
-      wrap('Tab', () {
+      wrapKey('Tab', () {
         inputModel.inputKey('VK_TAB');
       }),
-      wrap('Home', () {
+      wrapKey('Home', () {
         inputModel.inputKey('VK_HOME');
       }),
-      wrap('End', () {
+      wrapKey('End', () {
         inputModel.inputKey('VK_END');
       }),
-      wrap('Ins', () {
+      wrapKey('Ins', () {
         inputModel.inputKey('VK_INSERT');
       }),
-      wrap('Del', () {
+      wrapKey('Del', () {
         inputModel.inputKey('VK_DELETE');
       }),
-      wrap('PgUp', () {
+      wrapKey('PgUp', () {
         inputModel.inputKey('VK_PRIOR');
       }),
-      wrap('PgDn', () {
+      wrapKey('PgDn', () {
         inputModel.inputKey('VK_NEXT');
       }),
       // to-do: support PrtScr on Mac
       if (isWin || isLinux)
-        wrap('PrtScr', () {
+        wrapKey('PrtScr', () {
           inputModel.inputKey('VK_SNAPSHOT');
         }),
       if (isWin || isLinux)
-        wrap('ScrollLock', () {
+        wrapKey('ScrollLock', () {
           inputModel.inputKey('VK_SCROLL');
         }),
       if (isWin || isLinux)
-        wrap('Pause', () {
+        wrapKey('Pause', () {
           inputModel.inputKey('VK_PAUSE');
         }),
       if (isWin || isLinux)
         // Maybe it's better to call it "Menu"
         // https://en.wikipedia.org/wiki/Menu_key
-        wrap('Menu', () {
+        wrapKey('Menu', () {
           inputModel.inputKey('Apps');
         }),
-      wrap('Enter', () {
+      wrapKey('Enter', () {
         inputModel.inputKey('VK_ENTER');
       }),
       SizedBox(width: 9999),
-      wrap('', () {
+      wrapKey('', () {
         inputModel.inputKey('VK_LEFT');
       }, icon: Icons.keyboard_arrow_left),
-      wrap('', () {
+      wrapKey('', () {
         inputModel.inputKey('VK_UP');
       }, icon: Icons.keyboard_arrow_up),
-      wrap('', () {
+      wrapKey('', () {
         inputModel.inputKey('VK_DOWN');
       }, icon: Icons.keyboard_arrow_down),
-      wrap('', () {
+      wrapKey('', () {
         inputModel.inputKey('VK_RIGHT');
       }, icon: Icons.keyboard_arrow_right),
-      wrap(isMac ? 'Cmd+C' : 'Ctrl+C', () {
+      wrapKey(isMac ? 'Cmd+C' : 'Ctrl+C', () {
         sendPrompt(isMac, 'VK_C');
       }),
-      wrap(isMac ? 'Cmd+V' : 'Ctrl+V', () {
+      wrapKey(isMac ? 'Cmd+V' : 'Ctrl+V', () {
         sendPrompt(isMac, 'VK_V');
       }),
-      wrap(isMac ? 'Cmd+S' : 'Ctrl+S', () {
+      wrapKey(isMac ? 'Cmd+S' : 'Ctrl+S', () {
         sendPrompt(isMac, 'VK_S');
       }),
     ];
