@@ -101,14 +101,34 @@ const kAutoPairedInserts = {
 // app, not by testing it: a harness written from imagination was wrong four
 // times about what Gboard actually does. Capture reality, then assert on it.
 //
+// ⚠ It records what is TYPED: the window around the caret and every insert,
+// which includes passwords typed into the remote. Off since build 88
+// (2026-10-05); turn it on only for a debugging session, and delete the log
+// afterwards. While it is off, [_SoftKeyboardTrace.purge] deletes any log an
+// earlier build left behind.
+//
 // Set to false to compile the tracer out entirely.
-const kTraceSoftKeyboard = true;
+const kTraceSoftKeyboard = false;
 
 // Characters of context logged either side of the caret. The buffer is ~1536
 // characters of padding; only the neighbourhood of the caret carries meaning.
 const _kTraceWindow = 32;
 
 class _SoftKeyboardTrace {
+  /// Delete the log an earlier, tracing build left behind: it holds whatever
+  /// was typed, passwords included. Best effort, once per app run.
+  static bool _purged = false;
+  static Future<void> purge() async {
+    if (kTraceSoftKeyboard || _purged) return;
+    _purged = true;
+    try {
+      final dir = await getExternalStorageDirectory();
+      if (dir == null) return;
+      final f = File('${dir.path}/kbd-trace.log');
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+  }
+
   static File? _file;
   static Future<void> _chain = Future.value();
   static int _seq = 0;
@@ -406,6 +426,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     inputModel.keyboardInputAllowed = true;
     inputModel.onRemoteCaretMayHaveMoved = _onRemoteCaretMayHaveMoved;
     _textController.addListener(_onLocalChanged);
+    if (!isIOS) unawaited(_SoftKeyboardTrace.purge());
     _mobileFocusNode.onKeyEvent = _onSoftKeyboardFieldKey;
 
     // Wayland sessions may use clipboard-based text input on the controlled side.
