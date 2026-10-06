@@ -728,6 +728,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (isIOS || !inputModel.keyboardInputAllowed) {
       return KeyEventResult.ignored;
     }
+    // ⚠ A key event from the IME carries the IME's own Shift state. Shift on
+    // Gboard (for a capital), then Backspace or Enter, arrives as a key event
+    // with META_SHIFT_ON, and Flutter SYNTHESIZES a Shift press to match. It
+    // reached InputModel, which sent the host a real Shift down and then held
+    // it: Flutter only synthesizes the release with the next key event that
+    // lacks Shift, and typed text and taps are not key events. The host kept
+    // Shift down, so every tap became a Shift+click. Seen on win-test from an
+    // emulator: "LShiftKey down" and nothing after it.
+    //
+    // A synthesized key is Flutter's inference, not a key anyone pressed, and a
+    // hardware keyboard's real Shift never arrives synthesized. Drop it here.
+    if (e.synthesized) return KeyEventResult.handled;
     if (e.logicalKey != LogicalKeyboardKey.backspace) {
       return KeyEventResult.ignored;
     }
