@@ -416,6 +416,8 @@ pub struct Connection<'a> {
         String,
         hbb_common::tokio::sync::oneshot::Receiver<ResultType<Option<u32>>>,
     )>,
+    #[cfg(windows)]
+    privacy_mode_waiting: Option<crate::privacy_mode::win_wait_unlock::WaitingTurnOn>,
     control_permissions: Option<ControlPermissions>,
     last_test_delay: Option<Instant>,
     network_delay: u32,
@@ -656,6 +658,8 @@ impl Connection<'_> {
             privacy_mode: Self::permission(keys::OPTION_ENABLE_PRIVACY_MODE, &control_permissions),
             #[cfg(windows)]
             privacy_preparation: None,
+            #[cfg(windows)]
+            privacy_mode_waiting: None,
             control_permissions,
             last_test_delay: None,
             network_delay: 0,
@@ -937,6 +941,7 @@ impl Connection<'_> {
                                 #[cfg(windows)]
                                 if !enabled {
                                     conn.privacy_preparation = None;
+                                    conn.privacy_mode_waiting = None;
                                 }
                                 // Keep permission state and runtime state consistent:
                                 // when revoking the permission, try to leave privacy mode first.
@@ -1258,6 +1263,13 @@ impl Connection<'_> {
                         let impl_key = impl_key.clone();
                         conn.turn_on_privacy(impl_key).await;
                     }
+                    #[cfg(windows)]
+                    if let Some(reply) = conn.privacy_mode_waiting.as_ref().and_then(|w| w.reply()) {
+                        conn.privacy_mode_waiting = None;
+                        if let Some(msg) = reply {
+                            conn.send(msg).await;
+                        }
+                    }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > minute * 60 {
@@ -1312,6 +1324,10 @@ impl Connection<'_> {
             conn.try_empty_file_clipboard();
         }
 
+        #[cfg(windows)]
+        {
+            conn.privacy_mode_waiting = None;
+        }
         if let Some(video_privacy_conn_id) = privacy_mode::get_privacy_mode_conn_id() {
             if video_privacy_conn_id == id {
                 let _ = Self::turn_off_privacy_to_msg(id, String::new());
@@ -4989,6 +5005,22 @@ impl Connection<'_> {
 
     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
         if t.on {
+            // Only a remembered request waits: the client's toggle shows it as on, so turning
+            // it off cancels it. A manual one gets its answer now, as before.
+            #[cfg(windows)]
+            if t.remembered
+                && self.is_authed_remote_conn()
+                && self.privacy_mode
+                && privacy_mode::win_wait_unlock::wait_for_unlock(
+                    &t.impl_key,
+                    self.inner.id,
+                    &mut self.privacy_mode_waiting,
+                )
+            {
+                // A pending preparation would turn privacy mode on at the lock screen.
+                self.privacy_preparation = None;
+                return;
+            }
             self.turn_on_privacy(t.impl_key).await;
         } else {
             self.turn_off_privacy(t.impl_key).await;
@@ -5376,6 +5408,12 @@ impl Connection<'_> {
             return;
         }
 
+        // A request that goes ahead now replaces a waiting one.
+        #[cfg(windows)]
+        {
+            self.privacy_mode_waiting = None;
+        }
+
         #[cfg(windows)]
         let prepared_display = match self.poll_privacy_preparation(&impl_key) {
             Ok(std::task::Poll::Pending) => return,
@@ -5485,6 +5523,10 @@ impl Connection<'_> {
     }
 
     async fn turn_off_privacy(&mut self, impl_key: String) {
+        #[cfg(windows)]
+        {
+            self.privacy_mode_waiting = None;
+        }
         #[cfg(windows)]
         if self.privacy_preparation.take().is_some() && !privacy_mode::is_in_privacy_mode() {
             // The worker cleans up preparation. Restoring an inactive Mode 2 here

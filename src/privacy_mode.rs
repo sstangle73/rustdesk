@@ -30,6 +30,8 @@ pub mod macos;
 mod win_virtual_display;
 #[cfg(windows)]
 pub use win_virtual_display::{check_privacy_mode, restore_reg_connectivity};
+#[cfg(windows)]
+pub mod win_wait_unlock;
 
 pub const INVALID_PRIVACY_MODE_CONN_ID: i32 = 0;
 pub const OCCUPIED: &'static str = "Privacy occupied by another one.";
@@ -374,6 +376,8 @@ fn turn_on_privacy_sync(
         }
     }
 
+    #[cfg(windows)]
+    win_wait_unlock::note_turn_on();
     // turn on privacy mode
     Some(privacy_mode.turn_on_privacy(conn_id))
 }
