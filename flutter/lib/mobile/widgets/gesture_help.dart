@@ -75,6 +75,8 @@ class _GestureHelpState extends State<GestureHelp> {
 
   @override
   Widget build(BuildContext context) {
+    // VirtualMouseMode does not turn on for an Android peer.
+    final isPeerAndroid = _virtualMouseMode.ffiModel.isPeerAndroid;
     final size = MediaQuery.of(context).size;
     final space = 12.0;
     var width = size.width - 2 * space;
@@ -121,35 +123,36 @@ class _GestureHelpState extends State<GestureHelp> {
                           });
                         },
                       ),
-                      Transform.translate(
-                        offset: const Offset(-10.0, 0.0),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Checkbox(
-                              value: _virtualMouseMode.showVirtualMouse,
-                              onChanged: (value) async {
-                                if (value == null) return;
-                                await _virtualMouseMode.toggleVirtualMouse();
-                                // Exit relative mouse mode when virtual mouse is hidden
-                                _exitRelativeMouseModeIf(
-                                    !_virtualMouseMode.showVirtualMouse);
-                                setState(() {});
-                              },
-                            ),
-                            InkWell(
-                              onTap: () async {
-                                await _virtualMouseMode.toggleVirtualMouse();
-                                // Exit relative mouse mode when virtual mouse is hidden
-                                _exitRelativeMouseModeIf(
-                                    !_virtualMouseMode.showVirtualMouse);
-                                setState(() {});
-                              },
-                              child: Text(translate('Show virtual mouse')),
-                            ),
-                          ],
+                      if (!isPeerAndroid)
+                        Transform.translate(
+                          offset: const Offset(-10.0, 0.0),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Checkbox(
+                                value: _virtualMouseMode.showVirtualMouse,
+                                onChanged: (value) async {
+                                  if (value == null) return;
+                                  await _virtualMouseMode.toggleVirtualMouse();
+                                  // Exit relative mouse mode when virtual mouse is hidden
+                                  _exitRelativeMouseModeIf(
+                                      !_virtualMouseMode.showVirtualMouse);
+                                  setState(() {});
+                                },
+                              ),
+                              InkWell(
+                                onTap: () async {
+                                  await _virtualMouseMode.toggleVirtualMouse();
+                                  // Exit relative mouse mode when virtual mouse is hidden
+                                  _exitRelativeMouseModeIf(
+                                      !_virtualMouseMode.showVirtualMouse);
+                                  setState(() {});
+                                },
+                                child: Text(translate('Show virtual mouse')),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
                       if (_touchMode && _virtualMouseMode.showVirtualMouse)
                         Padding(
                           // Indent "Virtual mouse size"
@@ -200,7 +203,9 @@ class _GestureHelpState extends State<GestureHelp> {
                             ),
                           ),
                         ),
-                      if (!_touchMode && _virtualMouseMode.showVirtualMouse)
+                      if (!_touchMode &&
+                          !isPeerAndroid &&
+                          _virtualMouseMode.showVirtualMouse)
                         Transform.translate(
                           offset: const Offset(-10.0, -12.0),
                           child: Padding(
@@ -241,6 +246,7 @@ class _GestureHelpState extends State<GestureHelp> {
                         ),
                       // Relative mouse mode option - only visible when joystick is shown
                       if (!_touchMode &&
+                          !isPeerAndroid &&
                           _virtualMouseMode.showVirtualMouse &&
                           _virtualMouseMode.showVirtualJoystick &&
                           widget.inputModel != null)

@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/android_peer_pointer.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
@@ -1132,6 +1133,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Widget getBottomAppBar() {
     final ffiModel = Provider.of<FfiModel>(context);
+    // An Android peer has one button more, and all of them must fit in 360dp.
+    const compactIcon = VisualDensity(horizontal: -4);
     return BottomAppBar(
       elevation: 10,
       color: MyTheme.accent,
@@ -1165,10 +1168,26 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                       : gFFI.ffiModel.isPeerAndroid
                           ? [
                               IconButton(
+                                  visualDensity: compactIcon,
                                   color: Colors.white,
                                   icon: Icon(Icons.keyboard),
                                   onPressed: openKeyboard),
+                              if (gFFI.ffiModel.canToggleTouchMode &&
+                                  bind.mainGetBuildinOption(
+                                          key:
+                                              kOptionHideToolbarKeyboardSettings) !=
+                                      'Y')
+                                IconButton(
+                                  visualDensity: compactIcon,
+                                  color: Colors.white,
+                                  icon: Icon(gFFI.ffiModel.touchMode
+                                      ? Icons.touch_app
+                                      : Icons.mouse),
+                                  onPressed: () => setState(
+                                      () => _showGestureHelp = !_showGestureHelp),
+                                ),
                               IconButton(
+                                visualDensity: compactIcon,
                                 color: Colors.white,
                                 icon: const Icon(Icons.build),
                                 onPressed: () => gFFI.dialogManager
@@ -1255,6 +1274,8 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               showGestureHelp: _showGestureHelp);
         }),
         if (showCursorPaint) CursorPaint(widget.id),
+        if (gFFI.ffiModel.isPeerAndroid && !gFFI.ffiModel.touchMode)
+          AndroidPeerPointer(ffi: gFFI),
         if (gFFI.ffiModel.touchMode)
           FloatingMouse(
             ffi: gFFI,
@@ -1309,7 +1330,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
           ];
           // Holding a virtual button while another finger drags needs both pointers in the canvas
           // recognizers (isSpecialHoldDragActive), so these stay inside the gesture region.
-          if (!gFFI.ffiModel.touchMode) {
+          if (!gFFI.ffiModel.touchMode && !gFFI.ffiModel.isPeerAndroid) {
             paints.add(FloatingMouseWidgets(
               ffi: gFFI,
             ));
@@ -1504,6 +1525,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               onTouchModeChange: (t) {
                 gFFI.ffiModel.toggleTouchMode();
                 final v = gFFI.ffiModel.touchMode ? 'Y' : 'N';
+                if (gFFI.ffiModel.isPeerAndroid) {
+                  bind.sessionPeerOption(
+                      sessionId: sessionId, name: kOptionTouchMode, value: v);
+                  return;
+                }
                 bind.mainSetLocalOption(key: kOptionTouchMode, value: v);
               },
               virtualMouseMode: gFFI.ffiModel.virtualMouseMode,

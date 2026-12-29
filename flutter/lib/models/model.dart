@@ -212,8 +212,12 @@ class FfiModel with ChangeNotifier {
     return Rect.fromLTRB(l, t, r, b);
   }
 
+  // Android peers before 1.3.8 take the right button as Back.
+  bool get canToggleTouchMode =>
+      !isPeerAndroid || versionCmp(_pi.version, '1.3.8') >= 0;
+
   toggleTouchMode() {
-    if (!isPeerAndroid) {
+    if (canToggleTouchMode) {
       _touchMode = !_touchMode;
       notifyListeners();
     }
@@ -800,6 +804,9 @@ class FfiModel with ChangeNotifier {
             updateCursorPos: updateCursorPos);
       }
       _rect = newRect;
+      if (isPeerAndroid) {
+        parent.target?.cursorModel.keepInDisplay(newRect);
+      }
       // Await updateViewStyle to ensure view geometry is fully updated before
       // updating pointer lock center. This prevents stale center calculations.
       await parent.target?.canvasModel
@@ -1483,7 +1490,11 @@ class FfiModel with ChangeNotifier {
 
     final connType = parent.target?.connType;
     if (isPeerAndroid) {
-      _touchMode = true;
+      // Kept per peer: the local option is the choice made for computers.
+      _touchMode = !canToggleTouchMode ||
+          await bind.sessionGetOption(
+                  sessionId: sessionId, arg: kOptionTouchMode) !=
+              'N';
     } else {
       // `kOptionTouchMode` is originally peer option, but it is moved to local option later.
       // We check local option first, if not set, then check peer option.
@@ -3399,6 +3410,14 @@ class CursorModel with ChangeNotifier {
     }
     await parent.target?.inputModel.moveMouse(_x, _y);
     return true;
+  }
+
+  // An Android peer does not report its pointer, so nothing else moves ours back
+  // after the peer is rotated.
+  void keepInDisplay(Rect display) {
+    _x = _x.clamp(display.left, max(display.left, display.right - 1));
+    _y = _y.clamp(display.top, max(display.top, display.bottom - 1));
+    notifyListeners();
   }
 
   Future<void> syncCursorPosition() async {

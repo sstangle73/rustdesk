@@ -108,6 +108,9 @@ class _RawTouchGestureDetectorRegionState
   // For mouse mode, we need to block the events when the cursor is in a blocked area.
   // So we need to cache the last tap down position.
   Offset? _lastTapDownPositionForMouseMode;
+  // Android peer, mouse mode: where the drag that scrolls is now, and its press.
+  Offset? _androidScrollPosition;
+  Future<void>? _androidScrollPress;
   // Cache global position for onTap (which lacks position info).
   Offset? _lastTapDownGlobalPosition;
 
@@ -136,6 +139,14 @@ class _RawTouchGestureDetectorRegionState
     return _lastTapDownPositionForMouseMode != null &&
         ffi.cursorModel.shouldBlock(_lastTapDownPositionForMouseMode!.dx,
             _lastTapDownPositionForMouseMode!.dy);
+  }
+
+  // An Android peer does not report its pointer, so put it where ours is drawn
+  // before pressing a button in mouse mode.
+  Future<void> _syncAndroidPointer() async {
+    if (!handleTouch && ffiModel.isPeerAndroid) {
+      await ffi.cursorModel.syncCursorPosition();
+    }
   }
 
   onTapDown(TapDownDetails d) async {
@@ -192,6 +203,7 @@ class _RawTouchGestureDetectorRegionState
         return;
       }
       // Mobile, "Mouse mode"
+      await _syncAndroidPointer();
       await inputModel.tap(MouseButtons.left);
     }
   }
@@ -225,6 +237,7 @@ class _RawTouchGestureDetectorRegionState
       if (shouldBlockMouseModeEvent()) {
         return;
       }
+      await _syncAndroidPointer();
     }
     await inputModel.tap(MouseButtons.left);
     await inputModel.tap(MouseButtons.left);
@@ -266,7 +279,7 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (!ffi.ffiModel.isPeerMobile) {
+    if (!ffi.ffiModel.isPeerMobile || !handleTouch) {
       if (handleTouch) {
         final isMoved = await ffi.cursorModel
             .move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy);
@@ -277,6 +290,7 @@ class _RawTouchGestureDetectorRegionState
         if (shouldBlockMouseModeEvent()) {
           return;
         }
+        await _syncAndroidPointer();
       }
       await inputModel.tap(MouseButtons.right);
     } else {
@@ -319,6 +333,7 @@ class _RawTouchGestureDetectorRegionState
     final isDesktopInRemoteRect = (isDesktop || isWebDesktop) &&
         ffi.cursorModel.isInRemoteRect(_doubleFinerTapPosition);
     if (isMobileMouseMode || isDesktopInRemoteRect) {
+      await _syncAndroidPointer();
       await inputModel.tap(MouseButtons.right);
     }
   }
@@ -333,6 +348,8 @@ class _RawTouchGestureDetectorRegionState
       if (isSpecialHoldDragActive) return;
       if (!inputModel.keyboardPerm || inputModel.isViewCamera) return;
       _holdDragPressed = true;
+      await _syncAndroidPointer();
+      if (!_holdDragPressed) return;
       await inputModel.sendMouse('down', MouseButtons.left);
     }
   }
@@ -518,8 +535,46 @@ class _RawTouchGestureDetectorRegionState
     }
   }
 
+  // An Android peer scrolls by a drag, which works on every version (the wheel
+  // needs 1.5.1). It starts at the pointer, which stays where it is drawn, and
+  // only when it is long enough: a press that does not move is a tap there.
+  onAndroidScrollStart(DragStartDetails d) {
+    _androidScrollPosition = ffi.cursorModel.offset;
+  }
+
+  onAndroidScrollUpdate(DragUpdateDetails d) async {
+    final rect = ffiModel.rect;
+    final last = _androidScrollPosition;
+    // Null after the end: the fingers still down keep sending updates.
+    if (handleTouch || rect == null || last == null) return;
+    if (isNotTouchBasedDevice() || isSpecialHoldDragActive) return;
+    final next = last + d.delta / ffi.canvasModel.scale;
+    final position = Offset(next.dx.clamp(rect.left, rect.right - 1),
+        next.dy.clamp(rect.top, rect.bottom - 1));
+    _androidScrollPosition = position;
+    if (_androidScrollPress == null &&
+        (position - ffi.cursorModel.offset).distance < 40) {
+      return;
+    }
+    _androidScrollPress ??= () async {
+      await _syncAndroidPointer();
+      await inputModel.tapDown(MouseButtons.left);
+    }();
+    await _androidScrollPress;
+    await inputModel.moveMouse(position.dx, position.dy);
+  }
+
+  onAndroidScrollEnd(DragEndDetails d) async {
+    _androidScrollPosition = null;
+    final press = _androidScrollPress;
+    if (press == null) return;
+    _androidScrollPress = null;
+    await press;
+    await inputModel.tapUp(MouseButtons.left);
+  }
+
   get onThreeFingerVerticalDragUpdate => ffi.ffiModel.isPeerAndroid
-      ? null
+      ? onAndroidScrollUpdate
       : (d) {
           _mouseScrollIntegral += d.delta.dy / 4;
           if (_mouseScrollIntegral > 1) {
@@ -586,7 +641,9 @@ class _RawTouchGestureDetectorRegionState
           ..onTwoFingerScaleStart = onTwoFingerScaleStart
           ..onTwoFingerScaleUpdate = onTwoFingerScaleUpdate
           ..onTwoFingerScaleEnd = onTwoFingerScaleEnd
-          ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate;
+          ..onThreeFingerVerticalDragStart = onAndroidScrollStart
+          ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate
+          ..onThreeFingerVerticalDragEnd = onAndroidScrollEnd;
       }),
     };
   }
