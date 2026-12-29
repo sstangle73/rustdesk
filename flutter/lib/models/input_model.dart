@@ -1435,6 +1435,7 @@ class InputModel {
 
   /// Send a mouse tap event(down and up).
   Future<void> tap(MouseButtons button) async {
+    onRemoteCaretMayHaveMoved?.call();
     await sendMouse('down', button);
     await sendMouse('up', button);
   }
