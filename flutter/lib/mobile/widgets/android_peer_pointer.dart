@@ -31,19 +31,19 @@ class _ArrowPainter extends CustomPainter {
 
   static final _arrow = Path()
     ..moveTo(0, 0)
-    ..lineTo(0, 24)
-    ..lineTo(5.5, 19)
-    ..lineTo(9.5, 28)
-    ..lineTo(14, 26)
-    ..lineTo(10, 17.5)
-    ..lineTo(17.5, 17.5)
+    ..lineTo(0, 13)
+    ..lineTo(3, 10.5)
+    ..lineTo(5.25, 15.5)
+    ..lineTo(7.75, 14.5)
+    ..lineTo(5.5, 9.75)
+    ..lineTo(9.75, 9.75)
     ..close();
 
   @override
   void paint(Canvas canvas, Size size) {
     canvas.translate(tip.dx, tip.dy);
     // White, then black, then white: the shape shows on any background.
-    for (final (color, width) in [(Colors.white, 6.0), (Colors.black, 4.0)]) {
+    for (final (color, width) in [(Colors.white, 3.5), (Colors.black, 2.0)]) {
       canvas.drawPath(
           _arrow,
           Paint()
